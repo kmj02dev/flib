@@ -7,7 +7,6 @@ if str(source_dir) not in sys.path:
     sys.path.insert(0, str(source_dir))
 
 import torch
-from model import MNISTCNN
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 
@@ -20,6 +19,7 @@ from flib import (
     TorchNode,
     partition_iid,
 )
+from flib.models import LeNet
 from flib.partition import take_random_subset
 
 
@@ -61,7 +61,7 @@ def main() -> None:
     test_loader = DataLoader(test_dataset, batch_size=256, shuffle=False)
     server = TorchNode(
         node_id="server",
-        model=MNISTCNN(),
+        model=LeNet(in_channels=1, num_classes=10),
         aggregate_fn=FedAvg().aggregate,
         device=device,
         seed=seed,
@@ -69,7 +69,7 @@ def main() -> None:
     clients = [
         TorchNode(
             node_id=f"client-{index}",
-            model=MNISTCNN(),
+            model=LeNet(in_channels=1, num_classes=10),
             device=device,
             seed=seed + index,
         )

@@ -11,6 +11,7 @@ FLib provides:
 - centralized, synchronous decentralized, and hierarchical architectures;
 - per-node aggregation functions;
 - IID, Dirichlet Non-IID, and shard Non-IID partitioning;
+- compact PyTorch reference models for common FL experiments;
 - callbacks, typed results, and resumable checkpoints.
 
 ## Installation
@@ -94,6 +95,67 @@ experiment = Experiment(
 
 Nodes with preconfigured `train_loader` and `eval_loader` can omit both data
 arguments.
+
+## Reference models
+
+`flib.models` provides a deliberately small set of reference classifiers for
+tests and representative federated learning benchmarks:
+
+```python
+from torch import nn
+
+from flib.models import LeNet, LinearClassifier, MLP, resnet18
+
+linear = LinearClassifier(
+    input_dim=784,
+    num_classes=10,
+)
+mlp = MLP(
+    input_dim=784,
+    hidden_dims=(256, 128),
+    num_classes=10,
+    dropout=0.1,
+    activation=nn.ReLU,
+)
+lenet = LeNet(
+    in_channels=1,
+    num_classes=10,
+)
+cifar_resnet = resnet18(
+    in_channels=3,
+    num_classes=10,
+    small_input=True,
+    base_width=64,
+)
+standard_resnet = resnet18(
+    in_channels=3,
+    num_classes=1000,
+    small_input=False,
+)
+```
+
+`LinearClassifier` and `MLP` flatten inputs while preserving the batch
+dimension. `LeNet` uses adaptive pooling for both 28x28 and 32x32 images.
+`resnet18` uses a 3x3 stem without max pooling for small inputs and a standard
+7x7 stem with max pooling otherwise. Every model returns unnormalized logits,
+not probabilities, and can be paired with losses such as
+`nn.CrossEntropyLoss`.
+
+The models do not download datasets or create data loaders. Dataset acquisition,
+transforms, partitioning, and batching remain separate user choices. FLib does
+not attempt to reproduce torchvision's full model collection or provide large
+general-purpose architectures.
+
+BatchNorm running statistics can diverge across clients under Non-IID data and
+require an explicit federation policy. Experiments can keep statistics local,
+aggregate them separately, or replace BatchNorm with GroupNorm:
+
+```python
+group_norm_resnet = resnet18(
+    num_classes=10,
+    norm_layer=lambda channels: nn.GroupNorm(8, channels),
+)
+```
 
 ## Node aggregation contract
 
@@ -309,7 +371,9 @@ python examples/mnist/quickstart.py
 ```
 
 The example downloads MNIST through torchvision, creates five IID client
-partitions, trains a CNN with centralized FedAvg, and saves a final checkpoint.
+partitions, trains `flib.models.LeNet` with centralized FedAvg, and saves a final
+checkpoint. Torchvision is used only by the example for the dataset and
+transforms; the reference model package depends only on PyTorch.
 
 ## Development
 
