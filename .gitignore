@@ -36,6 +36,8 @@ logs/
 
 # Local model weights and caches
 .cache/
+/data/
+*.npz
 *.safetensors
 *.gguf
 *.ckpt

@@ -1,23 +1,50 @@
-from .aggregation import fedavg
+from ._version import __version__
+from .aggregation import Aggregator, FedAvg
 from .architecture import (
-    run_centralized_fl,
-    run_decentralized_fl,
-    run_hierarchical_fl,
+    Architecture,
+    Centralized,
+    Decentralized,
+    Hierarchical,
 )
+from .callbacks import Callback, ConsoleLogger
+from .config import ExperimentConfig
 from .experiment import Experiment
-from .model import MNISTCNN
 from .node import Node, TorchNode
-from .partition import partition_iid, take_random_subset
+from .partition import partition_dirichlet, partition_iid, partition_shards
+from .topology import FullyConnected, Ring, Topology
+from .types import (
+    EvaluationResult,
+    ExperimentResult,
+    ModelUpdate,
+    NodeState,
+    RoundContext,
+    RoundResult,
+)
 
 __all__ = [
+    "Aggregator",
+    "Architecture",
+    "Callback",
+    "Centralized",
+    "ConsoleLogger",
+    "Decentralized",
+    "EvaluationResult",
     "Experiment",
-    "MNISTCNN",
+    "ExperimentConfig",
+    "ExperimentResult",
+    "FedAvg",
+    "FullyConnected",
+    "Hierarchical",
+    "ModelUpdate",
     "Node",
+    "NodeState",
+    "Ring",
+    "RoundContext",
+    "RoundResult",
+    "Topology",
     "TorchNode",
-    "fedavg",
+    "__version__",
+    "partition_dirichlet",
     "partition_iid",
-    "run_centralized_fl",
-    "run_decentralized_fl",
-    "run_hierarchical_fl",
-    "take_random_subset",
+    "partition_shards",
 ]
