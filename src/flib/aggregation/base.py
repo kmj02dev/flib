@@ -4,9 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Any
 
-import torch
-
-from ..types import ModelUpdate
+from ..types import ModelState, ModelUpdate
 
 
 class Aggregator(ABC):
@@ -14,7 +12,7 @@ class Aggregator(ABC):
     def aggregate(
         self,
         updates: Sequence[ModelUpdate],
-    ) -> dict[str, torch.Tensor]:
+    ) -> ModelState:
         """Aggregate model updates into a model state."""
         raise NotImplementedError
 

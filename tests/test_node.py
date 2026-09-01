@@ -1,6 +1,7 @@
+import pytest
 import torch
 
-from flib import TorchNode
+from flib import AggregationNotConfiguredError, FedAvg, ModelUpdate, TorchNode
 
 
 def test_same_seed_selects_the_same_clients(model_factory):
@@ -35,3 +36,40 @@ def test_torch_node_runs_on_cpu(model_factory, synthetic_data):
     assert update.num_samples == len(client_datasets[0])
     assert evaluation.num_samples == 36
     assert "accuracy" in evaluation.metrics
+
+
+def test_node_aggregate_applies_result_to_its_model(model_factory):
+    node = TorchNode(
+        "server",
+        model_factory(),
+        aggregate_fn=FedAvg().aggregate,
+    )
+    target_state = {
+        name: torch.ones_like(tensor)
+        for name, tensor in node.model.state_dict().items()
+    }
+    update = ModelUpdate("client", target_state, num_samples=1)
+
+    result = node.aggregate([update])
+
+    assert node.model_version == 1
+    assert all(torch.equal(result[name], target_state[name]) for name in result)
+    assert all(
+        torch.equal(node.model.state_dict()[name], target_state[name])
+        for name in target_state
+    )
+
+
+def test_node_without_aggregate_function_raises_clear_error(model_factory):
+    node = TorchNode("client", model_factory())
+    state = {
+        name: tensor.detach().clone()
+        for name, tensor in node.model.state_dict().items()
+    }
+    update = ModelUpdate("peer", state, num_samples=1)
+
+    with pytest.raises(
+        AggregationNotConfiguredError,
+        match="no aggregate_fn configured",
+    ):
+        node.aggregate([update])

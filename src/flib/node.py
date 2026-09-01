@@ -4,14 +4,14 @@ import random
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TypeVar
 
 import torch
 from torch import nn
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader
 
-from .types import EvaluationResult, ModelUpdate, NodeState
+from .types import EvaluationResult, ModelState, ModelUpdate, NodeState
 
 OptimizerFactory = Callable[[Iterable[nn.Parameter]], Optimizer]
 LossFunction = Callable[[Any, Any], torch.Tensor]
@@ -21,6 +21,19 @@ EvaluationFunction = Callable[
     ["TorchNode", DataLoader],
     EvaluationResult | Mapping[str, float],
 ]
+NodeT = TypeVar("NodeT", bound="Node")
+
+
+class AggregateFunction(Protocol):
+    """Combine model updates and return a complete model state."""
+
+    def __call__(self, updates: Sequence[ModelUpdate]) -> ModelState:
+        """Return the model state produced from the supplied updates."""
+        ...
+
+
+class AggregationNotConfiguredError(RuntimeError):
+    """Raised when a node without an aggregate function is asked to aggregate."""
 
 
 def default_optimizer_factory(parameters: Iterable[nn.Parameter]) -> Optimizer:
@@ -35,11 +48,17 @@ def default_accuracy(outputs: Any, targets: Any) -> float:
 
 
 class Node(ABC):
-    def __init__(self, node_id: str, model: Any) -> None:
+    def __init__(
+        self,
+        node_id: str,
+        model: Any,
+        aggregate_fn: AggregateFunction | None = None,
+    ) -> None:
         if not node_id:
             raise ValueError("node_id must be a non-empty string.")
         self.node_id = node_id
         self.model = model
+        self.aggregate_fn = aggregate_fn
         self.model_version = 0
         self.local_step = 0
         self.metadata: dict[str, Any] = {}
@@ -50,12 +69,21 @@ class Node(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def aggregate(self, updates: Sequence[ModelUpdate]) -> ModelState:
+        """Aggregate updates and apply the result to this node's model."""
+        raise NotImplementedError
+
+    @abstractmethod
     def evaluate(self, data_loader: Any = None) -> EvaluationResult:
         """Evaluate the current model."""
         raise NotImplementedError
 
     @abstractmethod
-    def select(self, candidates: Sequence[Node], count: int) -> list[Node]:
+    def select(
+        self,
+        candidates: Sequence[NodeT],
+        count: int,
+    ) -> list[NodeT]:
         """Select nodes for the next operation."""
         raise NotImplementedError
 
@@ -69,12 +97,19 @@ class Node(ABC):
         """Restore node state from a checkpoint."""
         raise NotImplementedError
 
+    @abstractmethod
+    def checkpoint(self, path: str | Path) -> Path:
+        """Save this node to a standalone checkpoint."""
+        raise NotImplementedError
+
 
 class TorchNode(Node):
     def __init__(
         self,
         node_id: str,
         model: nn.Module,
+        aggregate_fn: AggregateFunction | None = None,
+        optimizer: Optimizer | None = None,
         optimizer_factory: OptimizerFactory | None = None,
         loss_fn: LossFunction | None = None,
         train_step: TrainStep | None = None,
@@ -86,15 +121,21 @@ class TorchNode(Node):
         device: torch.device | str = "cpu",
         seed: int = 0,
     ) -> None:
-        super().__init__(node_id=node_id, model=model)
+        super().__init__(
+            node_id=node_id,
+            model=model,
+            aggregate_fn=aggregate_fn,
+        )
 
         if max_grad_norm is not None and max_grad_norm <= 0:
             raise ValueError("max_grad_norm must be positive.")
+        if optimizer is not None and optimizer_factory is not None:
+            raise ValueError("Pass either optimizer or optimizer_factory, not both.")
 
         self.device = torch.device(device)
         self.model = self.model.to(self.device)
         self.optimizer_factory = optimizer_factory or default_optimizer_factory
-        self.optimizer = self.optimizer_factory(self.model.parameters())
+        self.optimizer = optimizer or self.optimizer_factory(self.model.parameters())
         self.loss_fn = loss_fn or nn.CrossEntropyLoss()
         self.train_step_fn = train_step
         self.evaluation_fn = evaluation_fn
@@ -143,6 +184,21 @@ class TorchNode(Node):
             metrics={"train_loss": total_loss / total_samples},
         )
 
+    def aggregate(self, updates: Sequence[ModelUpdate]) -> ModelState:
+        """Run the injected aggregate function and apply its model state."""
+        if self.aggregate_fn is None:
+            raise AggregationNotConfiguredError(
+                f"Node {self.node_id!r} has no aggregate_fn configured."
+            )
+
+        aggregated_state = self.aggregate_fn(updates)
+        if not aggregated_state:
+            raise ValueError("aggregate_fn must return a non-empty model state.")
+
+        self.model.load_state_dict(aggregated_state)
+        self.model_version += 1
+        return self._model_state_to_cpu()
+
     def evaluate(self, data_loader: DataLoader | None = None) -> EvaluationResult:
         """Evaluate the current model with an injected or default function."""
         loader = data_loader if data_loader is not None else self.eval_loader
@@ -186,7 +242,11 @@ class TorchNode(Node):
         )
         return EvaluationResult(metrics=values, num_samples=total_samples)
 
-    def select(self, candidates: Sequence[Node], count: int) -> list[Node]:
+    def select(
+        self,
+        candidates: Sequence[NodeT],
+        count: int,
+    ) -> list[NodeT]:
         """Select available nodes with a deterministic local generator."""
         available = [
             candidate

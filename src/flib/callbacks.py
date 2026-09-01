@@ -41,7 +41,7 @@ class ConsoleLogger(Callback):
     def on_experiment_start(self, experiment: Experiment) -> None:
         """Print the experiment configuration."""
         print(f"Architecture: {experiment.architecture.name}")
-        print(f"Clients: {len(experiment.client_datasets)}")
+        print(f"Clients: {len(experiment.nodes)}")
         print(
             f"Rounds: {experiment.config.num_rounds}, "
             f"local epochs: {experiment.config.local_epochs}"

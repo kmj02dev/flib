@@ -1,58 +1,51 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeAlias
 
 import torch
-from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
 from ._version import __version__
 from .architecture import Architecture
 from .callbacks import Callback
 from .config import ExperimentConfig
-from .node import TorchNode
+from .node import Node, TorchNode
 from .types import ExperimentResult, RoundContext, RoundResult
 
-ModelFactory = Callable[[], nn.Module]
-NodeFactory = Callable[..., TorchNode]
+ClientDatasets: TypeAlias = Sequence[Dataset] | Mapping[str, Dataset]
 
 
 class Experiment:
     def __init__(
         self,
-        model_factory: ModelFactory,
-        client_datasets: Sequence[Dataset],
-        test_loader: DataLoader,
         architecture: Architecture,
         config: ExperimentConfig | None = None,
         callbacks: Sequence[Callback] | None = None,
-        node_factory: NodeFactory = TorchNode,
-        node_kwargs: Mapping[str, Any] | None = None,
+        client_datasets: ClientDatasets | None = None,
+        test_loader: DataLoader | None = None,
     ) -> None:
-        if not client_datasets:
-            raise ValueError("At least one client dataset is required.")
-
-        self.model_factory = model_factory
-        self.client_datasets = list(client_datasets)
-        self.test_loader = test_loader
         self.architecture = architecture
         self.config = config or ExperimentConfig()
         self.callbacks = list(callbacks or [])
-        self.node_factory = node_factory
-        self.node_kwargs = dict(node_kwargs or {})
+        self.test_loader = test_loader
+        self.nodes = list(architecture.training_nodes)
+        self.evaluator = (
+            architecture.evaluation_nodes[0]
+            if architecture.evaluation_nodes
+            else None
+        )
+        self._client_datasets = self._normalize_client_datasets(client_datasets)
 
-        self.nodes: list[TorchNode] = []
-        self.evaluator: TorchNode | None = None
         self.current_round = 0
         self.round_results: list[RoundResult] = []
         self.last_checkpoint: Path | None = None
         self._initialized = False
 
         client_count = self.config.clients_per_round
-        if client_count is not None and client_count > len(self.client_datasets):
+        if client_count is not None and client_count > len(self.nodes):
             raise ValueError("clients_per_round cannot exceed the number of clients.")
 
     def run(self, max_rounds: int | None = None) -> ExperimentResult:
@@ -79,7 +72,7 @@ class Experiment:
                     total_rounds=self.config.num_rounds,
                     local_epochs=self.config.local_epochs,
                     clients_per_round=(
-                        self.config.clients_per_round or len(self.client_datasets)
+                        self.config.clients_per_round or len(self.nodes)
                     ),
                     seed=self.config.seed,
                 )
@@ -138,7 +131,7 @@ class Experiment:
         return checkpoint_path
 
     def load_checkpoint(self, path: str | Path) -> Experiment:
-        """Restore an experiment from a checkpoint."""
+        """Restore an experiment into the configured architecture nodes."""
         checkpoint_path = Path(path)
         payload = torch.load(
             checkpoint_path,
@@ -156,7 +149,7 @@ class Experiment:
         self.config = ExperimentConfig.from_dict(payload["config"])
         if (
             self.config.clients_per_round is not None
-            and self.config.clients_per_round > len(self.client_datasets)
+            and self.config.clients_per_round > len(self.nodes)
         ):
             raise ValueError("Checkpoint clients_per_round exceeds available clients.")
 
@@ -174,6 +167,29 @@ class Experiment:
             torch.cuda.set_rng_state_all(cuda_state)
         return self
 
+    def _normalize_client_datasets(
+        self,
+        client_datasets: ClientDatasets | None,
+    ) -> dict[str, Dataset]:
+        if client_datasets is None:
+            return {}
+
+        node_ids = [node.node_id for node in self.nodes]
+        if isinstance(client_datasets, Mapping):
+            datasets_by_id = dict(client_datasets)
+            if set(datasets_by_id) != set(node_ids):
+                raise ValueError(
+                    "Client dataset keys must match training node IDs exactly."
+                )
+            return datasets_by_id
+
+        datasets = list(client_datasets)
+        if len(datasets) != len(self.nodes):
+            raise ValueError(
+                "The number of client datasets must match the training nodes."
+            )
+        return dict(zip(node_ids, datasets))
+
     def _initialize_runtime(self, force: bool = False) -> None:
         if self._initialized and not force:
             return
@@ -182,18 +198,13 @@ class Experiment:
         if device.type == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("CUDA was requested but is not available.")
 
-        initial_model = self.model_factory()
-        initial_state = {
-            name: tensor.detach().cpu().clone()
-            for name, tensor in initial_model.state_dict().items()
-        }
-        self.nodes = []
-
-        for index, dataset in enumerate(self.client_datasets, start=1):
-            model = self.model_factory()
-            model.load_state_dict(initial_state)
+        for index, node in enumerate(self.nodes, start=1):
+            dataset = self._client_datasets.get(node.node_id)
+            if dataset is None:
+                continue
+            torch_node = self._require_torch_node(node)
             generator = torch.Generator().manual_seed(self.config.seed + index)
-            train_loader = DataLoader(
+            torch_node.train_loader = DataLoader(
                 dataset,
                 batch_size=self.config.batch_size,
                 shuffle=True,
@@ -201,33 +212,21 @@ class Experiment:
                 pin_memory=device.type == "cuda",
                 generator=generator,
             )
-            self.nodes.append(
-                self.node_factory(
-                    node_id=f"client-{index}",
-                    model=model,
-                    train_loader=train_loader,
-                    device=device,
-                    seed=self.config.seed + index,
-                    **self.node_kwargs,
-                )
-            )
 
-        evaluator_model = self.model_factory()
-        evaluator_model.load_state_dict(initial_state)
-        self.evaluator = self.node_factory(
-            node_id="evaluator",
-            model=evaluator_model,
-            eval_loader=self.test_loader,
-            device=device,
-            seed=self.config.seed,
-            **self.node_kwargs,
-        )
-        self.architecture.initialize(
-            self.nodes,
-            self.evaluator,
-            self.config,
-        )
+        if self.test_loader is not None:
+            for node in self.architecture.evaluation_nodes:
+                self._require_torch_node(node).eval_loader = self.test_loader
+
+        self.architecture.initialize(self.config)
         self._initialized = True
+
+    @staticmethod
+    def _require_torch_node(node: Node) -> TorchNode:
+        if not isinstance(node, TorchNode):
+            raise TypeError(
+                "Experiment data binding requires TorchNode instances."
+            )
+        return node
 
     def _build_result(self) -> ExperimentResult:
         final_metrics = (

@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from flib import FedAvg, ModelUpdate
+from flib import FedAvg, Median, ModelUpdate, TrimmedMean
 
 
 def test_fedavg_uses_num_samples_as_weights():
@@ -28,6 +28,36 @@ def test_fedavg_uses_num_samples_as_weights():
 
     assert torch.allclose(result["weight"], torch.tensor([4.0, 6.0]))
     assert result["counter"].item() == 2
+
+
+def test_median_computes_coordinate_wise_robust_state():
+    updates = [
+        ModelUpdate(
+            node_id=str(index),
+            state_dict={"weight": torch.tensor([value])},
+            num_samples=1,
+        )
+        for index, value in enumerate((1.0, 3.0, 100.0))
+    ]
+
+    result = Median().aggregate(updates)
+
+    assert torch.equal(result["weight"], torch.tensor([3.0]))
+
+
+def test_trimmed_mean_removes_coordinate_extremes():
+    updates = [
+        ModelUpdate(
+            node_id=str(index),
+            state_dict={"weight": torch.tensor([value])},
+            num_samples=1,
+        )
+        for index, value in enumerate((-100.0, 1.0, 2.0, 3.0, 100.0))
+    ]
+
+    result = TrimmedMean(trim_ratio=0.2).aggregate(updates)
+
+    assert torch.equal(result["weight"], torch.tensor([2.0]))
 
 
 @pytest.mark.parametrize(

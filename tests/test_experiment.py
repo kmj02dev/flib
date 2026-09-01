@@ -4,16 +4,26 @@ from flib import (
     ExperimentConfig,
     ExperimentResult,
     FedAvg,
+    TorchNode,
 )
 
 
 def build_experiment(model_factory, synthetic_data, checkpoint_dir):
     client_datasets, test_loader = synthetic_data
+    coordinator = TorchNode(
+        "server",
+        model_factory(),
+        aggregate_fn=FedAvg().aggregate,
+        seed=5,
+    )
+    clients = [
+        TorchNode(f"client-{index}", model_factory(), seed=5 + index)
+        for index in range(len(client_datasets))
+    ]
     return Experiment(
-        model_factory=model_factory,
+        architecture=Centralized(coordinator=coordinator, clients=clients),
         client_datasets=client_datasets,
         test_loader=test_loader,
-        architecture=Centralized(FedAvg()),
         config=ExperimentConfig(
             num_rounds=2,
             local_epochs=1,

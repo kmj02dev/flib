@@ -4,24 +4,22 @@ from collections.abc import Sequence
 
 import torch
 
-from ..types import ModelUpdate
+from ..types import ModelState, ModelUpdate
 from .base import Aggregator
+from .utils import validate_updates
 
 
 class FedAvg(Aggregator):
     def aggregate(
         self,
         updates: Sequence[ModelUpdate],
-    ) -> dict[str, torch.Tensor]:
+    ) -> ModelState:
         """Compute a sample-weighted average of model states."""
-        if not updates:
-            raise ValueError("At least one model update is required.")
-
-        self._validate_updates(updates)
+        validate_updates(updates)
         total_samples = sum(update.num_samples for update in updates)
         coefficients = [update.num_samples / total_samples for update in updates]
         state_names = updates[0].state_dict.keys()
-        aggregated_state: dict[str, torch.Tensor] = {}
+        aggregated_state: ModelState = {}
 
         for name in state_names:
             reference = updates[0].state_dict[name]
@@ -42,20 +40,3 @@ class FedAvg(Aggregator):
                 aggregated_state[name] = updates[largest].state_dict[name].clone()
 
         return aggregated_state
-
-    @staticmethod
-    def _validate_updates(updates: Sequence[ModelUpdate]) -> None:
-        """Validate compatible keys, shapes, and data types."""
-        reference = updates[0].state_dict
-        reference_names = set(reference)
-
-        for update in updates[1:]:
-            if set(update.state_dict) != reference_names:
-                raise ValueError("All updates must contain the same parameters.")
-
-            for name, tensor in update.state_dict.items():
-                expected = reference[name]
-                if tensor.shape != expected.shape:
-                    raise ValueError(f"Parameter {name!r} has an incompatible shape.")
-                if tensor.dtype != expected.dtype:
-                    raise ValueError(f"Parameter {name!r} has an incompatible dtype.")

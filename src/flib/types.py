@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeAlias
 
 import torch
+
+ModelState: TypeAlias = dict[str, torch.Tensor]
 
 
 def _validate_metrics(metrics: dict[str, float]) -> None:
@@ -18,7 +20,7 @@ def _validate_metrics(metrics: dict[str, float]) -> None:
 @dataclass
 class ModelUpdate:
     node_id: str
-    state_dict: dict[str, torch.Tensor]
+    state_dict: ModelState
     num_samples: int
     base_version: int = 0
     metrics: dict[str, float] = field(default_factory=dict)
@@ -43,7 +45,7 @@ class ModelUpdate:
 @dataclass
 class NodeState:
     node_id: str
-    model_state_dict: dict[str, torch.Tensor]
+    model_state_dict: ModelState
     optimizer_state_dict: dict[str, Any]
     model_version: int = 0
     local_step: int = 0

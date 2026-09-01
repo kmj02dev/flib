@@ -17,6 +17,7 @@ from flib import (
     Experiment,
     ExperimentConfig,
     FedAvg,
+    TorchNode,
     partition_iid,
 )
 from flib.partition import take_random_subset
@@ -58,12 +59,27 @@ def main() -> None:
     )
     client_datasets = partition_iid(train_dataset, num_clients, seed)
     test_loader = DataLoader(test_dataset, batch_size=256, shuffle=False)
+    server = TorchNode(
+        node_id="server",
+        model=MNISTCNN(),
+        aggregate_fn=FedAvg().aggregate,
+        device=device,
+        seed=seed,
+    )
+    clients = [
+        TorchNode(
+            node_id=f"client-{index}",
+            model=MNISTCNN(),
+            device=device,
+            seed=seed + index,
+        )
+        for index in range(num_clients)
+    ]
 
     experiment = Experiment(
-        model_factory=MNISTCNN,
+        architecture=Centralized(coordinator=server, clients=clients),
         client_datasets=client_datasets,
         test_loader=test_loader,
-        architecture=Centralized(aggregator=FedAvg()),
         config=ExperimentConfig(
             num_rounds=3,
             local_epochs=1,
